@@ -1,0 +1,35 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Doctor {
+  id           String        @id @default(uuid())
+  instanceName String        @unique // Identifies the doctor/tenant based on WhatsApp Evo API mapping
+  name         String
+  phone        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  appointments Appointment[]
+}
+
+model Appointment {
+  id               String   @id @default(uuid())
+  doctorId         String
+  doctor           Doctor   @relation(fields: [doctorId], references: [id])
+  patientName      String
+  patientPhone     String
+  patientBirthdate String?
+  startTime        DateTime
+  endTime          DateTime
+  description      String?
+  status           String   @default("scheduled") // scheduled, confirmed, cancelled
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  @@index([doctorId, startTime])
+}
