@@ -112,6 +112,50 @@ const functions = {
       data: { status: "cancelled" }
     });
     return { status: "cancelled" };
+  },
+  get_patient_appointments: async ({ instanceName, patientPhone }) => {
+    const doctor = await prisma.doctor.findUnique({ where: { instanceName } });
+    if (!doctor) return { error: "Clinic instance not found" };
+    const targetPhone = patientPhone.replace(/[^0-9]/g, '').slice(-10);
+    const appointments = await prisma.appointment.findMany({
+      where: {
+        doctorId: doctor.id,
+        patientPhone: { contains: targetPhone },
+        status: { not: "cancelled" }
+      },
+      orderBy: { startTime: 'desc' }
+    });
+    return { status: "success", count: appointments.length, appointments };
+  },
+  get_master_schedule: async ({ instanceName, targetDateISO }) => {
+    const doctor = await prisma.doctor.findUnique({ where: { instanceName } });
+    if (!doctor) return { error: "Clinic instance not found" };
+    const target = targetDateISO ? new Date(targetDateISO) : new Date();
+    const startOfDay = new Date(target.setHours(0,0,0,0));
+    const endOfDay = new Date(target.setHours(23,59,59,999));
+    const appointments = await prisma.appointment.findMany({
+      where: {
+        doctorId: doctor.id,
+        startTime: { gte: startOfDay, lte: endOfDay },
+        status: { not: "cancelled" }
+      },
+      orderBy: { startTime: 'asc' }
+    });
+    return { status: "success", count: appointments.length, date: startOfDay.toISOString().split('T')[0], appointments };
+  },
+  reschedule_appointment: async ({ appointmentId, newStartTimeISO, newEndTimeISO }) => {
+    try {
+      const updated = await prisma.appointment.update({
+        where: { id: appointmentId },
+        data: {
+          startTime: new Date(newStartTimeISO),
+          endTime: newEndTimeISO ? new Date(newEndTimeISO) : new Date(new Date(newStartTimeISO).getTime() + 60*60*1000)
+        }
+      });
+      return { status: "success", updatedAppointment: updated };
+    } catch (e) {
+      return { error: "Failed to reschedule. Ensure appointment ID is correct." };
+    }
   }
 };
 
@@ -182,6 +226,52 @@ const groqTools = [
           description: { type: "string" }
         },
         required: ["instanceName"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_patient_appointments",
+      description: "Lookup a patient's past or future appointments by their phone number.",
+      parameters: {
+        type: "object",
+        properties: {
+          instanceName: { type: "string" },
+          patientPhone: { type: "string", description: "The patient's phone number without country code." }
+        },
+        required: ["instanceName", "patientPhone"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_master_schedule",
+      description: "[ADMIN ONLY] Retrieve the master schedule for ALL appointments on a given date.",
+      parameters: {
+        type: "object",
+        properties: {
+          instanceName: { type: "string" },
+          targetDateISO: { type: "string", description: "Target date in ISO format, e.g., 2026-04-10T00:00:00.000Z" }
+        },
+        required: ["instanceName"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "reschedule_appointment",
+      description: "[ADMIN ONLY] Change the time of an existing appointment ID.",
+      parameters: {
+        type: "object",
+        properties: {
+          appointmentId: { type: "string", description: "The UUID of the appointment to move." },
+          newStartTimeISO: { type: "string", description: "Start time in ISO format" },
+          newEndTimeISO: { type: "string", description: "End time in ISO format" }
+        },
+        required: ["appointmentId", "newStartTimeISO"]
       }
     }
   }
@@ -258,17 +348,34 @@ app.post("/webhook/whatsapp", async (req, res) => {
       conversationHistory[senderNumber] = conversationHistory[senderNumber].slice(-30);
     }
 
-    // 2. Groq AI Interaction
-    const systemPrompt = `You are a helpful and professional clinic assistant. 
+    // 2. Groq AI Interaction - Dual Routing
+    const DOCTOR_NUMBER = "918888527854"; 
+    const isDoctor = (senderNumber === DOCTOR_NUMBER) || (senderNumber === "8888527854");
+
+    let systemPrompt = "";
+    if (isDoctor) {
+      systemPrompt = `You are the executive administrative assistant for Dr. XYZ. 
+Today's date and time is: ${new Date().toISOString()}. 
+Clinic Instance: ${instanceName}. 
+
+CRITICAL INSTRUCTIONS:
+- You are strictly assisting the Doctor. Provide concise, professional responses.
+- Use your tools to check the master schedule, reschedule appointments, and manage the clinic's workflow.
+- If the Doctor asks for today's schedule, use the get_master_schedule tool immediately.
+- Never output XML tags like <function> or <tool>. Output standard text.`;
+    } else {
+      systemPrompt = `You are a helpful and professional clinic assistant. 
 Today's date and time is: ${new Date().toISOString()}. 
 Clinic Instance: ${instanceName}. 
 
 CRITICAL INSTRUCTIONS:
 - Reply in the language the user is speaking (English/Hindi/Marathi).
 - To book an appointment, you MUST HAVE: Patient Name, Phone Number, Date and Time.
+- If a patient asks about their existing or past appointments, you MUST use the get_patient_appointments tool passing their number.
 - If info is missing, ask for it nicely.
-- IMPORTANT: Use ONLY the provided tool_calls for functions. NEVER output XML tags like <function> or <tool>. Output your response as a standard message.
+- IMPORTANT: Use ONLY the provided tool_calls for functions. NEVER output XML tags like <function> or <tool>. 
 - Keep responses concise and friendly.`;
+    }
 
     let messages = [
       { role: "system", content: systemPrompt },
