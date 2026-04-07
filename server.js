@@ -362,6 +362,7 @@ CRITICAL INSTRUCTIONS:
 - You are strictly assisting the Doctor. Provide concise, professional responses.
 - Use your tools to check the master schedule, reschedule appointments, and manage the clinic's workflow.
 - If the Doctor asks for today's schedule, use the get_master_schedule tool immediately.
+- IMPORTANT: Use only the formal Tool Calling API. Never output raw function calls like "function=..." in your text response.
 - Never output XML tags like <function> or <tool>. Output standard text.`;
     } else {
       systemPrompt = `You are a helpful and professional clinic assistant. 
@@ -373,7 +374,8 @@ CRITICAL INSTRUCTIONS:
 - To book an appointment, you MUST HAVE: Patient Name, Phone Number, Date and Time.
 - If a patient asks about their existing or past appointments, you MUST use the get_patient_appointments tool passing their number.
 - If info is missing, ask for it nicely.
-- IMPORTANT: Use ONLY the provided tool_calls for functions. NEVER output XML tags like <function> or <tool>. 
+- IMPORTANT: Use only the formal Tool Calling API. NEVER output raw function calls like "function=..." in your text response.
+- NEVER output XML tags like <function> or <tool>. 
 - Keep responses concise and friendly.`;
     }
 
@@ -399,6 +401,22 @@ CRITICAL INSTRUCTIONS:
 
     let aiMessage = resAI.data.choices[0].message;
     console.log(`[AI Response] Text: "${aiMessage.content}", Tool Calls: ${aiMessage.tool_calls ? 'YES' : 'NO'}`);
+
+    // --- FALLBACK: If AI outputs function=... in text instead of using formal tool calls ---
+    if (!aiMessage.tool_calls && aiMessage.content && aiMessage.content.includes("function=")) {
+      const match = aiMessage.content.match(/function=([a-z_]+)({.*})/);
+      if (match) {
+        console.log(`[AI Fallback] Detected hallucinated raw function call: ${match[1]}`);
+        aiMessage.tool_calls = [{
+          id: `call_${Date.now()}`,
+          type: "function",
+          function: {
+            name: match[1],
+            arguments: match[2]
+          }
+        }];
+      }
+    }
 
     if (aiMessage.tool_calls) {
       // 1. Add assistant message with tool calls to conversation
